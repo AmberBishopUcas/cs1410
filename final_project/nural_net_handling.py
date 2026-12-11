@@ -20,7 +20,8 @@ def create_weight_matricies(network):
     weights = {}
     for i in range(len(network) - 1):
         # weight matrix connects layer i to the next layer
-        weights[i] = create_matrix(len(network.get(i)), len(network.get(i + 1)))
+        matrix = create_matrix(len(network.get(i)), len(network.get(i + 1)))
+        weights[i] = randomise_matrix(matrix)
     return weights
 
 
@@ -63,6 +64,49 @@ def load_network_from_file(filename):
     return network
 
 
+def save_weights_to_file(weights, filename):
+    """Write all layer weight matrices to one human-readable file."""
+    with open(get_file_path(filename), "w", encoding="utf-8") as file:
+        for layer_index, matrix in weights.items():
+            file.write(f"layer {layer_index}\n")
+            for row in matrix:
+                file.write("[" + ", ".join(str(value) for value in row) + "]\n")
+            file.write("\n")
+
+
+def load_weights_from_file(filename):
+    """Load weight matrices written by save_weights_to_file."""
+    weights = {}
+    with open(get_file_path(filename), "r", encoding="utf-8") as file:
+        current_index = None
+        current_matrix = None
+
+        for line in file:
+            stripped = line.strip()
+            if not stripped:
+                continue
+
+            if stripped.startswith("layer "):
+                if current_index is not None and current_matrix is not None:
+                    weights[current_index] = current_matrix
+                current_index = int(stripped.split()[1])
+                current_matrix = []
+                continue
+
+            if stripped.startswith("[") and stripped.endswith("]"):
+                row = [
+                    float(value.strip())
+                    for value in stripped.strip("[]").split(",")
+                    if value.strip()
+                ]
+                current_matrix.append(row)
+
+        if current_index is not None and current_matrix is not None:
+            weights[current_index] = current_matrix
+
+    return weights
+
+
 def calculate_layer(layer_number, network, weights):
     """Compute one layer's activations from the previous layer and the weight matrix."""
     if layer_number <= 0:
@@ -77,7 +121,7 @@ def calculate_layer(layer_number, network, weights):
             layer += (network[layer_number - 1][j][0] * weights[j][i])
         # add the bias term for this neuron before activation
         layer += network[layer_number][i][1]
-        if layer < 0 and layer_number < len(network):
+        if layer < 0 and layer_number < len(network) - 1:
             # simple ReLU-style clamp to keep negative values from propagating
             layer = 0
         network[layer_number][i][0] = layer
@@ -92,11 +136,10 @@ def softmax(network):
     for i in range(len(network[final_layer])):
         # store the raw score from each output neuron
         network_outputs.append(network[final_layer][i][0])
-    for i in range(len(network_outputs)):
-        # exponentiate to turn scores into positive values for probability-style weighting
-        network_outputs[i] = e(network_outputs[i])
-    total_output = sum(network_outputs)
-    for nuron in network_outputs:
+    largest_output = max(network_outputs)
+    exponentials = [e(output - largest_output) for output in network_outputs]
+    total_output = sum(exponentials)
+    for nuron in exponentials:
         # normalize so all outputs sum to 1 and represent likelihoods
         softmax_result.append(nuron / total_output)
     return softmax_result

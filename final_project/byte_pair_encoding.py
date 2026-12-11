@@ -1,108 +1,126 @@
-#this file is for byte pair encoding.
-#byte pair encoding is a way of forming 
-# a llms vocabulary by iteratively replacing 
-# the most frequent pair of bytes in a sequence 
-# with a single byte by merging the most frequent 
-# letter combinations into one. This process is 
-# repeated until a desired vocabulary size is 
-# reached. The resulting vocabulary can be used 
-# for tokenization in natural language processing tasks.
 import os
+
 from csv_handling import csv_to_list, save_wordlist_to_csv
 
-wrdlst_filename = os.path.join(os.path.dirname(__file__), "wordlist.csv")
-training_folder = os.path.join(os.path.dirname(__file__), "training_data")
-wordlist = csv_to_list(wrdlst_filename)
 
-def load_text_as_tokens(folder):
-    corpus_tokens = []
-    for filename in os.listdir(folder):
-        if filename.endswith(".txt") and filename != "README.txt":
-            file_path = os.path.join(folder, filename)
-            with open(file_path, "r", encoding="utf-8") as file:
-                # split the file into one-character tokens so we can count pair frequencies
-                file_tokens = list(file.read())
-                corpus_tokens.append(file_tokens)
-    return corpus_tokens
+MIN_PAIR_FREQUENCY = 100
+PROGRESS_INTERVAL = 10
 
 
+def load_word_counts(folder):
+    word_counts = {}
+    filenames = sorted(
+        filename
+        for filename in os.listdir(folder)
+        if filename.lower().endswith(".txt") and filename.upper() != "README.TXT"
+    )
+    if not filenames:
+        raise ValueError("The training data folder has no .txt files.")
 
-def count_byte_pairs(all_files_tokens):
+    for index, filename in enumerate(filenames, start=1):
+        print("BPE: reading text file {}/{}: {}".format(index, len(filenames), filename))
+        file_path = os.path.join(folder, filename)
+        with open(file_path, "r", encoding="utf-8") as file:
+            for word in file.read().split():
+                tokens = tuple(word)
+                word_counts[tokens] = word_counts.get(tokens, 0) + 1
+    return word_counts
+
+
+def count_byte_pairs(word_counts):
     word_pairs = {}
-
-    # go through every text file and count the frequency of adjacent character pairs
-    for file_tokens in all_files_tokens:
-        for i in range(len(file_tokens) - 1):
-            # ignore whitespace pairs so space characters do not get merged into words
-            if not file_tokens[i].isspace() and not file_tokens[i + 1].isspace():
-                # pair the current character with the next one, like ('a', 'b')
-                pair = (file_tokens[i], file_tokens[i + 1])
-
-                if pair in word_pairs:
-                    word_pairs[pair] += 1
-                else:
-                    word_pairs[pair] = 1
+    for tokens, word_count in word_counts.items():
+        for index in range(len(tokens) - 1):
+            pair = (tokens[index], tokens[index + 1])
+            word_pairs[pair] = word_pairs.get(pair, 0) + word_count
     return word_pairs
 
 
-def add_most_frequent_pair_to_vocab(word_pairs):
-    BASE_VOCAB_SIZE = 99
-    highest_pair = max(word_pairs, key=word_pairs.get)
-    if max(word_pairs.values()) < 100:
-        return False  # stop once the most common pair is not frequent enough
-    # add the best pair as a new learned token in the vocabulary
-    wordlist.insert(BASE_VOCAB_SIZE, highest_pair)
-    save_wordlist_to_csv(wordlist, wrdlst_filename)
-    return True
+def merge_pair_in_word_counts(word_counts, pair):
+    merged_token = "".join(pair)
+    merged_word_counts = {}
+    for tokens, word_count in word_counts.items():
+        merged_tokens = []
+        index = 0
+        while index < len(tokens):
+            if (
+                index < len(tokens) - 1
+                and (tokens[index], tokens[index + 1]) == pair
+            ):
+                merged_tokens.append(merged_token)
+                index += 2
+            else:
+                merged_tokens.append(tokens[index])
+                index += 1
+        merged_tokens = tuple(merged_tokens)
+        merged_word_counts[merged_tokens] = (
+            merged_word_counts.get(merged_tokens, 0) + word_count
+        )
+    return merged_word_counts
 
 
-def merge_most_frequent_pair_in_tokens(all_files_tokens):
-    for i in range(len(all_files_tokens)):
-        if i == len(all_files_tokens) - 1:
-            break
-        for j in range(len(wordlist), 0, -1):
-            if all_files_tokens[i] + all_files_tokens[i + 1] == wordlist[j]:
-                # merge the matching pair into a single token in the current text stream
-                all_files_tokens[i] = all_files_tokens[i] + all_files_tokens[i + 1]
-                del all_files_tokens[i + 1]
+def expand_wordlist(training_folder, wordlist_filename):
+    if not os.path.isdir(training_folder):
+        raise ValueError("The training data folder does not exist.")
+    if not os.path.isfile(wordlist_filename):
+        raise ValueError("The workspace wordlist.csv does not exist.")
 
+    wordlist = csv_to_list(wordlist_filename)
+    if not wordlist:
+        raise ValueError("The workspace wordlist.csv is empty.")
+    word_counts = load_word_counts(training_folder)
+    merges = 0
 
-def main():
-    all_files_tokens = load_text_as_tokens(training_folder)
-
+    print("BPE: expanding the {} base tokens.".format(len(wordlist)))
     while True:
-        # count pairs again after each merge so the next best pair can be learned
-        pair_counts = count_byte_pairs(all_files_tokens)
-
+        pair_counts = count_byte_pairs(word_counts)
         if not pair_counts:
             break
 
-        most_frequent_pair = max(pair_counts, key=pair_counts.get)
-        frequency = pair_counts[most_frequent_pair]
-        merged_token = "".join(most_frequent_pair)
-
-        if frequency < 100:
+        pair = max(pair_counts, key=pair_counts.get)
+        if pair_counts[pair] < MIN_PAIR_FREQUENCY:
             break
-
+        merged_token = "".join(pair)
         if merged_token in wordlist:
-            break
+            del pair_counts[pair]
+            while pair_counts:
+                pair = max(pair_counts, key=pair_counts.get)
+                if pair_counts[pair] < MIN_PAIR_FREQUENCY:
+                    pair_counts = {}
+                    break
+                merged_token = "".join(pair)
+                if merged_token not in wordlist:
+                    break
+                del pair_counts[pair]
+            if not pair_counts:
+                break
 
-        # add this merged token to the vocabulary so it can be recognized later
         wordlist.append(merged_token)
-        save_wordlist_to_csv(wordlist, wrdlst_filename)
+        word_counts = merge_pair_in_word_counts(word_counts, pair)
+        merges += 1
+        if merges % PROGRESS_INTERVAL == 0:
+            save_wordlist_to_csv(wordlist, wordlist_filename)
+            print(
+                "BPE progress: {} merges; {} vocabulary tokens (pair frequency {}).".format(
+                    merges, len(wordlist), pair_counts.get(pair, 0)
+                )
+            )
 
-        for file_tokens in all_files_tokens:
-            index = 0
+    save_wordlist_to_csv(wordlist, wordlist_filename)
+    print(
+        "BPE complete: {} merges; final vocabulary has {} tokens.".format(
+            merges, len(wordlist)
+        )
+    )
+    return wordlist
 
-            while index < len(file_tokens) - 1:
-                current_pair = (file_tokens[index], file_tokens[index + 1])
 
-                if current_pair == most_frequent_pair:
-                    # replace the pair with the merged token everywhere it appears
-                    file_tokens[index:index + 2] = [merged_token]
-                    index += 1
-                else:
-                    index += 1
+def main(training_folder=None, wordlist_filename=None):
+    if training_folder is None:
+        training_folder = input("Training data folder path: ").strip()
+    if wordlist_filename is None:
+        wordlist_filename = input("Workspace wordlist.csv path: ").strip()
+    expand_wordlist(training_folder, wordlist_filename)
 
 
 if __name__ == "__main__":

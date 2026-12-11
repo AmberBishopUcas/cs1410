@@ -1,67 +1,125 @@
-# Backpropagation is the training method used to adjust weights based on the
-# error between a model's output and the target answer.
-# In a neural network, each weight is nudged in the direction that reduces loss,
-# which lets the model learn from examples over time.
-# The formula below reflects the general idea behind the gradient calculation:
-# (W^T_next × Error_next) ⊙ g'(z)
-# This is a core concept for training large language models and other neural nets.
-from ast import If
+# Backpropagation for the network format used in nural_net_handling.py.
+# A neuron is [activation, bias], and weights[layer][source][destination].
+from math import exp
 
-from matrix_handling import matrix_transpose as transpose, matrix_multiplication as multiply, hadamard_product as hadamard, create_matrix
-from nural_net_handling import softmax
+
+def _check_network_and_weights(network, weights):
+    """Check that the layers and connecting weight matrices match."""
+    if not network:
+        raise ValueError("The network must have at least one layer.")
+
+    layer_count = len(network)
+    if len(weights) != layer_count - 1:
+        raise ValueError("There must be one weight matrix between each pair of layers.")
+
+    for layer_index in range(layer_count):
+        if layer_index not in network or not network[layer_index]:
+            raise ValueError("Network layers must be non-empty and numbered from zero.")
+        for neuron in network[layer_index]:
+            if len(neuron) < 2:
+                raise ValueError("Each neuron must contain an activation and a bias.")
+
+    for layer_index in range(layer_count - 1):
+        if layer_index not in weights:
+            raise ValueError("Weight matrices must be numbered from zero.")
+        matrix = weights[layer_index]
+        if len(matrix) != len(network[layer_index]):
+            raise ValueError("A weight matrix must have one row per source neuron.")
+        for row in matrix:
+            if len(row) != len(network[layer_index + 1]):
+                raise ValueError("A weight matrix must have one column per destination neuron.")
+
 
 def get_g(network):
-    g = {
-    }
-    for i in range(len(network)):
-        #network is all layers of the network
-        g[i] = create_matrix(len(network[i]), 1)
-        #network[i] is all the nurons on layer i
-        for j in range(len(network[i])):
-            if network[i][j][0] != 0:
-                #network[i][j][0] is nuron j on layer i, 0 means its the weight, 1 means its the bias
-                g[i][j][0] = 1
-    return g
+    """Return the ReLU derivative mask for each layer's current activations."""
+    derivatives = {}
+    for layer_index in range(len(network)):
+        derivatives[layer_index] = []
+        for neuron in network[layer_index]:
+            derivatives[layer_index].append([1 if neuron[0] > 0 else 0])
+    return derivatives
+
+
+def _softmax(network):
+    """Convert the final layer's activations into stable probabilities."""
+    output_layer = network[len(network) - 1]
+    largest_value = max(neuron[0] for neuron in output_layer)
+    exponentials = [exp(neuron[0] - largest_value) for neuron in output_layer]
+    total = sum(exponentials)
+    return [value / total for value in exponentials]
+
 
 def get_output_error(network, expected_token):
-    output_layer = softmax(network)
-    error = create_matrix(len(output_layer), 1)
+    """Return output-layer deltas for softmax cross-entropy."""
+    probabilities = _softmax(network)
+    if not isinstance(expected_token, int) or expected_token < 0:
+        raise ValueError("The expected token must be a valid output index.")
+    if expected_token >= len(probabilities):
+        raise ValueError("The expected token is outside the output layer.")
 
-    for i, output in enumerate(output_layer):
-        target = 1 if i == expected_token else 0
-        error[i][0] = output - target
-
+    error = []
+    for neuron_index in range(len(probabilities)):
+        target = 1 if neuron_index == expected_token else 0
+        error.append([probabilities[neuron_index] - target])
     return error
+
 
 def find_layers_errors(network, weights, expected_token):
-    matrix_mask = get_g(network)
-    error = {}
+    """Calculate each trainable layer's delta, leaving the input layer unchanged."""
+    _check_network_and_weights(network, weights)
+
+    errors = {}
     output_index = len(network) - 1
-    error[output_index] = get_output_error(network, expected_token)
-    for i in range(output_index -1, 0, -1):
-        error[i] = hadamard(
-            multiply(weights[i], error[i + 1]), 
-            matrix_mask[i],
-        )
-        
-    return error
+    errors[output_index] = get_output_error(network, expected_token)
+    derivatives = get_g(network)
+
+    for layer_index in range(output_index - 1, 0, -1):
+        errors[layer_index] = []
+        for source_index in range(len(network[layer_index])):
+            weighted_error = 0
+            for destination_index in range(len(network[layer_index + 1])):
+                weighted_error += (
+                    weights[layer_index][source_index][destination_index]
+                    * errors[layer_index + 1][destination_index][0]
+                )
+            errors[layer_index].append([
+                weighted_error * derivatives[layer_index][source_index][0]
+            ])
+
+    return errors
+
 
 def nudge_layer(network, weights, learning_rate, error):
+    """Return copies of the network and weights updated by one gradient step."""
+    _check_network_and_weights(network, weights)
+    output_index = len(network) - 1
+    for layer_index in range(1, len(network)):
+        if layer_index not in error or len(error[layer_index]) != len(network[layer_index]):
+            raise ValueError("An error value is required for every neuron in each trainable layer.")
+
     network_n = {}
+    for layer_index in range(len(network)):
+        network_n[layer_index] = [neuron[:] for neuron in network[layer_index]]
+        if layer_index == 0:
+            continue
+        for neuron_index in range(len(network[layer_index])):
+            delta = error[layer_index][neuron_index][0]
+            network_n[layer_index][neuron_index][1] -= learning_rate * delta
+
     weights_n = {}
-    for i in range(len(network)):
-        network_n[i] = create_matrix(len(network[i]), 2)
-        weights_n[i] = create_matrix(len(weights[i]), len(weights[i][0]))
-        for j in range(len(network[i])):
-            # Update the bias
-            if network[i][j][0] != 0:
-                network_n[i][j][1] = network[i][j][1] - (learning_rate * error[i][j][0])
-            else:
-                network_n[i][j][1] = network[i][j][1]
-            for k in range(len(weights[i][j])):
-                # Update the weight
-                if network[i][j][0] != 0:
-                    weights_n[i][j][k] = weights[i][j][k] - (learning_rate * error[i][j][0] * network[i-1][k][0])
-                else:
-                    weights_n[i][j][k] = weights[i][j][k]
+    for layer_index in range(output_index):
+        weights_n[layer_index] = []
+        for source_index in range(len(network[layer_index])):
+            updated_row = []
+            for destination_index in range(len(network[layer_index + 1])):
+                gradient = (
+                    network[layer_index][source_index][0]
+                    * error[layer_index + 1][destination_index][0]
+                )
+                updated_row.append(
+                    weights[layer_index][source_index][destination_index]
+                    - learning_rate * gradient
+                )
+            weights_n[layer_index].append(updated_row)
+
     return network_n, weights_n

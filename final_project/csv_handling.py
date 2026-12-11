@@ -11,7 +11,7 @@ filename = os.path.join(os.path.dirname(__file__), "wordlist.csv")
 def csv_to_list(filename):
     """Read the vocabulary CSV and return a list of word tokens in order."""
     wordlst = []
-    with open(filename, "r") as file:
+    with open(filename, "r", encoding="utf-8", newline="") as file:
         reader = csv.reader(file)
         next(reader)  # Skip the header row: id,word
         for row in reader:
